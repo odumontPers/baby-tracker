@@ -52,7 +52,7 @@ def _resolve(when: When, tz: ZoneInfo, current: int | None = None) -> int:
 
 
 def _feed(conn: sqlite3.Connection, feed_id: int) -> Feed:
-    row = conn.execute("SELECT id, at, ml FROM feeds WHERE id = ?", (feed_id,)).fetchone()
+    row = conn.execute("SELECT id, at, ml, minutes FROM feeds WHERE id = ?", (feed_id,)).fetchone()
     if row is None:
         raise NotFound("No such feed. It may have been deleted on the other phone.")
     return Feed(**dict(row))
@@ -65,16 +65,32 @@ def _mood(conn: sqlite3.Connection, mood_id: int) -> MoodEntry:
     return MoodEntry(**dict(row))
 
 
-def _add_feeding_mood(conn: sqlite3.Connection, start: int, end: int) -> None:
-    """Log feeding from start to end, resuming whatever mood was running before it."""
-    previous = conn.execute(
-        "SELECT mood FROM moods WHERE at <= ? ORDER BY at DESC LIMIT 1", (start,)
+def _add_feeding_mood(conn: sqlite3.Connection, feed_id: int, start: int, end: int) -> None:
+    """Log feeding from start to end, resuming the mood that was running before it."""
+    conflict = conn.execute(
+        "SELECT 1 FROM moods WHERE feed_id IS NULL AND at >= ? AND at < ? "
+        "AND mood != 'feeding' LIMIT 1",
+        (start, end),
     ).fetchone()
-    resume = previous["mood"] if previous and previous["mood"] != "feeding" else "none"
-    conn.execute("DELETE FROM moods WHERE at >= ? AND at < ?", (start, end))
-    conn.execute("INSERT INTO moods (at, mood) VALUES (?, 'feeding')", (start,))
+    if conflict:
+        raise Conflict(
+            "A mood was already logged during that feed. Adjust the feed time or remove it first."
+        )
+    # Walk past earlier feed-generated and manual feeding starts to the last real mood.
+    previous = conn.execute(
+        "SELECT mood FROM moods WHERE at <= ? AND mood != 'feeding' ORDER BY at DESC LIMIT 1",
+        (start,),
+    ).fetchone()
+    resume = previous["mood"] if previous else "none"
+    conn.execute("DELETE FROM moods WHERE feed_id IS NOT NULL AND at >= ? AND at < ?", (start, end))
+    if conn.execute("SELECT 1 FROM moods WHERE at = ?", (start,)).fetchone() is None:
+        conn.execute(
+            "INSERT INTO moods (at, mood, feed_id) VALUES (?, 'feeding', ?)", (start, feed_id)
+        )
     if conn.execute("SELECT 1 FROM moods WHERE at = ?", (end,)).fetchone() is None:
-        conn.execute("INSERT INTO moods (at, mood) VALUES (?, ?)", (end, resume))
+        conn.execute(
+            "INSERT INTO moods (at, mood, feed_id) VALUES (?, ?, ?)", (end, resume, feed_id)
+        )
 
 
 def add_feed(
@@ -86,10 +102,12 @@ def add_feed(
 ) -> Feed:
     with tx(conn):
         at = _resolve(when, tz)
-        cur = conn.execute("INSERT INTO feeds (at, ml) VALUES (?, ?)", (at, ml))
-        if minutes is not None:
-            _add_feeding_mood(conn, at - minutes * 60, at)
+        cur = conn.execute(
+            "INSERT INTO feeds (at, ml, minutes) VALUES (?, ?, ?)", (at, ml, minutes)
+        )
         assert cur.lastrowid is not None
+        if minutes is not None:
+            _add_feeding_mood(conn, cur.lastrowid, at - minutes * 60, at)
         return _feed(conn, cur.lastrowid)
 
 
@@ -164,7 +182,7 @@ def read_day(conn: sqlite3.Connection, tz: ZoneInfo, day: date | None) -> Day:
         feeds = [
             Feed(**dict(r))
             for r in conn.execute(
-                "SELECT id, at, ml FROM feeds WHERE at >= ? AND at < ? ORDER BY at, id",
+                "SELECT id, at, ml, minutes FROM feeds WHERE at >= ? AND at < ? ORDER BY at, id",
                 (start, end),
             )
         ]

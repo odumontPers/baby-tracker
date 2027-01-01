@@ -14,6 +14,7 @@ class Feed(BaseModel):
     id: int
     at: int
     ml: int
+    minutes: int | None
 
 
 class MoodEntry(BaseModel):

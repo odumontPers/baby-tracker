@@ -163,6 +163,8 @@ export interface components {
             at: number;
             /** Id */
             id: number;
+            /** Minutes */
+            minutes: number | null;
             /** Ml */
             ml: number;
         };

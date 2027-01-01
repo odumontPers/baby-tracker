@@ -90,6 +90,17 @@
             "title": "Id",
             "type": "integer"
           },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          },
           "ml": {
             "title": "Ml",
             "type": "integer"
@@ -98,7 +109,8 @@
         "required": [
           "id",
           "at",
-          "ml"
+          "ml",
+          "minutes"
         ],
         "title": "Feed",
         "type": "object"

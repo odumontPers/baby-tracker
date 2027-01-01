@@ -11,7 +11,7 @@ const day: Day = {
   now: 1798809600,
   start: 1798758000,
   end: 1798844400,
-  feeds: [{ id: 1, at: 1798790000, ml: 110 }],
+  feeds: [{ id: 1, at: 1798790000, ml: 110, minutes: null }],
   moods: [{ id: 2, at: 1798795000, mood: "happy", until: null }],
   current: { id: 2, at: 1798795000, mood: "happy" },
   last_ml: 110,
