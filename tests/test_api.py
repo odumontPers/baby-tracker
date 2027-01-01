@@ -125,6 +125,36 @@ def test_deleting_a_feed_removes_its_feeding_mood(client: TestClient) -> None:
     ]
 
 
+def test_deleting_the_later_back_to_back_feed_restores_the_earlier_end(
+    client: TestClient, now: type[Clock]
+) -> None:
+    client.post("/api/moods", json={"mood": "happy", "time": "09:00"})
+    client.post("/api/feeds", json={"ml": 60, "minutes": 20, "time": "14:20"})
+    now.now = epoch("2027-01-01 14:21")
+    later = client.post("/api/feeds", json={"ml": 30, "minutes": 10}).json()
+    assert client.delete(f"/api/feeds/{later['id']}").status_code == 204
+    day = client.get("/api/day").json()
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("happy", epoch("2027-01-01 09:00"), epoch("2027-01-01 14:00")),
+        ("feeding", epoch("2027-01-01 14:00"), epoch("2027-01-01 14:20")),
+        ("happy", epoch("2027-01-01 14:20"), None),
+    ]
+    assert day["current"]["mood"] == "happy"
+
+
+def test_editing_a_feed_moves_its_feeding_mood(client: TestClient) -> None:
+    client.post("/api/moods", json={"mood": "happy", "time": "09:00"})
+    feed = client.post("/api/feeds", json={"ml": 60, "minutes": 20}).json()
+    edited = client.patch(f"/api/feeds/{feed['id']}", json={"time": "11:00"}).json()
+    assert edited["at"] == epoch("2027-01-01 11:00")
+    day = client.get("/api/day").json()
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("happy", epoch("2027-01-01 09:00"), epoch("2027-01-01 10:40")),
+        ("feeding", epoch("2027-01-01 10:40"), epoch("2027-01-01 11:00")),
+        ("happy", epoch("2027-01-01 11:00"), None),
+    ]
+
+
 def test_feed_without_duration_does_not_add_a_mood(client: TestClient) -> None:
     client.post("/api/feeds", json={"ml": 60})
     assert client.get("/api/day").json()["moods"] == []

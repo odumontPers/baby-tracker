@@ -161,7 +161,7 @@ export function App() {
             write(async () => {
               const old = open.feed;
               await api.deleteFeed(old.id);
-              return { text: "Deleted", undo: () => api.addFeed(old.ml, back(old.at)) };
+              return { text: "Deleted", undo: () => api.addFeed(old.ml, back(old.at), old.minutes ?? undefined) };
             })
           }
         />
