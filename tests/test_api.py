@@ -68,6 +68,34 @@ def test_edit_and_delete_feed(client: TestClient) -> None:
     assert client.delete(f"/api/feeds/{feed['id']}").status_code == 404
 
 
+def test_feed_duration_adds_feeding_mood_and_resumes_previous(client: TestClient) -> None:
+    client.post("/api/moods", json={"mood": "happy", "time": "09:00"})
+    feed = client.post("/api/feeds", json={"ml": 60, "minutes": 20}).json()
+    day = client.get("/api/day").json()
+    assert feed["at"] == epoch("2027-01-01 14:20")
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("happy", epoch("2027-01-01 09:00"), epoch("2027-01-01 14:00")),
+        ("feeding", epoch("2027-01-01 14:00"), epoch("2027-01-01 14:20")),
+        ("happy", epoch("2027-01-01 14:20"), None),
+    ]
+    assert day["current"]["mood"] == "happy"
+
+
+def test_feed_duration_without_a_running_mood_stops_after_feeding(client: TestClient) -> None:
+    client.post("/api/feeds", json={"ml": 60, "minutes": 20})
+    day = client.get("/api/day").json()
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("feeding", epoch("2027-01-01 14:00"), epoch("2027-01-01 14:20")),
+    ]
+    assert day["current"] is None
+
+
+def test_feed_without_duration_does_not_add_a_mood(client: TestClient) -> None:
+    client.post("/api/feeds", json={"ml": 60})
+    assert client.get("/api/day").json()["moods"] == []
+    assert client.post("/api/feeds", json={"ml": 60, "minutes": 0}).status_code == 422
+
+
 def test_patch_keeps_what_it_does_not_send(client: TestClient) -> None:
     feed = client.post("/api/feeds", json={"ml": 100, "time": "09:00"}).json()
     url = f"/api/feeds/{feed['id']}"

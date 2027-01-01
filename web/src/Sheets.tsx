@@ -24,6 +24,47 @@ interface EditProps {
   onClose: () => void;
 }
 
+export function AddFeedSheet({ amount, at, onAdd, onClose }: {
+  amount: number;
+  at: string | null;
+  onAdd: (minutes: number) => void;
+  onClose: () => void;
+}) {
+  const [minutes, setMinutes] = useState("15");
+  const value = Number(minutes) || 0;
+  const set = (n: number) => setMinutes(String(Math.min(180, Math.max(1, n))));
+  return (
+    <Sheet title="How long did the feed take?" onClose={onClose}>
+      <p className="soft">{amount} ml{at ? ` at ${at}` : " now"}</p>
+      <div className="dial">
+        <button type="button" className="round" aria-label="5 minutes less" onClick={() => set(value - 5)}>−</button>
+        <label>
+          <input
+            type="text"
+            inputMode="numeric"
+            aria-label="Minutes"
+            value={minutes}
+            onChange={(e) => setMinutes(e.target.value.replace(/\D/g, "").slice(0, 3))}
+          />
+          <span>min</span>
+        </label>
+        <button type="button" className="round" aria-label="5 minutes more" onClick={() => set(value + 5)}>+</button>
+      </div>
+      <div className="presets">
+        {[5, 10, 15, 20, 30].map((m) => (
+          <button key={m} type="button" className="chip" aria-pressed={value === m} onClick={() => set(m)}>
+            {m}
+          </button>
+        ))}
+      </div>
+      <div className="actions">
+        <button type="button" className="secondary" onClick={() => onAdd(0)}>Skip</button>
+        <button type="button" className="primary" disabled={!value || value > 180} onClick={() => onAdd(value)}>Add feed</button>
+      </div>
+    </Sheet>
+  );
+}
+
 export function FeedSheet({ feed, fmtTime, onClose, onSave, onDelete }: EditProps & {
   feed: Feed;
   onSave: (patch: { ml?: number; time?: string }) => void;

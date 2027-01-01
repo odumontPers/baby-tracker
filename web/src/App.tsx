@@ -2,12 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Feed, type Mood, type MoodSpan, type When } from "./api";
 import { Enter } from "./Enter";
 import { moodStyle, type Tracked } from "./moods";
-import { ExportSheet, FeedSheet, MoodSheet } from "./Sheets";
+import { AddFeedSheet, ExportSheet, FeedSheet, MoodSheet } from "./Sheets";
 import { formatter } from "./time";
 import { useDay } from "./useDay";
 import { Food, Moods } from "./Views";
 
-type Open = { kind: "feed"; feed: Feed } | { kind: "mood"; entry: MoodSpan } | { kind: "export" } | null;
+type Open =
+  | { kind: "add-feed" }
+  | { kind: "feed"; feed: Feed }
+  | { kind: "mood"; entry: MoodSpan }
+  | { kind: "export" }
+  | null;
 type Undo = () => Promise<unknown>;
 interface Toast {
   text: string;
@@ -65,12 +70,13 @@ export function App() {
   const when: When = at ? { time: at } : {};
   const back = (unix: number): When => ({ date: fmt.date(unix), time: fmt.time(unix) });
 
-  const addFeed = () =>
+  const addFeed = (minutes?: number) =>
     write(async () => {
-      const feed = await api.addFeed(Number(amount), when);
+      const feed = await api.addFeed(Number(amount), when, minutes);
       setMl(null);
       setAt(null);
-      return { text: `Added ${feed.ml} ml at ${fmt.time(feed.at)}`, undo: () => api.deleteFeed(feed.id) };
+      const feeding = minutes ? `, feeding since ${fmt.time(feed.at - minutes * 60)}` : "";
+      return { text: `Added ${feed.ml} ml at ${fmt.time(feed.at)}${feeding}`, undo: () => api.deleteFeed(feed.id) };
     });
 
   const pickMood = (picked: Tracked) =>
@@ -114,7 +120,7 @@ export function App() {
     <div className="app">
       <main ref={scroller} onScroll={onScroll}>
         {offline && <div className="offline" role="status">Offline. Showing what was last loaded.</div>}
-        <Enter day={day} ml={amount} setMl={setMl} at={at} setAt={setAt} fmtTime={fmt.time} onAdd={addFeed} onMood={pickMood} />
+        <Enter day={day} ml={amount} setMl={setMl} at={at} setAt={setAt} fmtTime={fmt.time} onAdd={() => setOpen({ kind: "add-feed" })} onMood={pickMood} />
         <Food {...nav} onEdit={(feed) => setOpen({ kind: "feed", feed })} />
         <Moods {...nav} onEdit={(entry) => setOpen({ kind: "mood", entry })} onExport={() => setOpen({ kind: "export" })} />
       </main>
@@ -131,6 +137,14 @@ export function App() {
         </div>
       )}
 
+      {open?.kind === "add-feed" && (
+        <AddFeedSheet
+          amount={Number(amount)}
+          at={at}
+          onClose={() => setOpen(null)}
+          onAdd={(minutes) => addFeed(minutes || undefined)}
+        />
+      )}
       {open?.kind === "feed" && (
         <FeedSheet
           feed={open.feed}

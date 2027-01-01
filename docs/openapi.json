@@ -322,6 +322,19 @@
             ],
             "title": "Date"
           },
+          "minutes": {
+            "anyOf": [
+              {
+                "maximum": 180.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes"
+          },
           "ml": {
             "maximum": 999.0,
             "minimum": 1.0,

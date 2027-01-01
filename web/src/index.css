@@ -125,6 +125,15 @@ nav button[aria-current="page"] { background: var(--surf); color: var(--ink); }
 .actions { display: flex; gap: 10px; }
 .actions button { flex: 2; min-height: 56px; font-size: 17px; border-radius: 18px; font-weight: 600; }
 .actions .danger { flex: 1; background: var(--surf); color: var(--del); }
+.actions .secondary { flex: 1; background: var(--surf); }
+.dial { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dial .round { background: var(--surf); }
+.dial label { display: flex; align-items: baseline; justify-content: center; gap: 4px; }
+.sheet .dial input { width: 140px; height: 88px; padding: 0; background: transparent; font-size: 72px; line-height: 1; letter-spacing: -2px; text-align: right; }
+.dial span { font-size: 22px; font-weight: 500; }
+.presets { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.presets .chip { height: 40px; min-width: 48px; padding: 0 12px; }
+.presets .chip[aria-pressed="true"] { background: var(--btn); color: var(--on-btn); }
 
 /* Shorter phones (browser toolbars showing): all six moods stay on the first screen. */
 @media (max-height: 760px) {

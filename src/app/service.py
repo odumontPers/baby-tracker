@@ -65,9 +65,30 @@ def _mood(conn: sqlite3.Connection, mood_id: int) -> MoodEntry:
     return MoodEntry(**dict(row))
 
 
-def add_feed(conn: sqlite3.Connection, tz: ZoneInfo, ml: int, when: When) -> Feed:
+def _add_feeding_mood(conn: sqlite3.Connection, start: int, end: int) -> None:
+    """Log feeding from start to end, resuming whatever mood was running before it."""
+    previous = conn.execute(
+        "SELECT mood FROM moods WHERE at <= ? ORDER BY at DESC LIMIT 1", (start,)
+    ).fetchone()
+    resume = previous["mood"] if previous and previous["mood"] != "feeding" else "none"
+    conn.execute("DELETE FROM moods WHERE at >= ? AND at < ?", (start, end))
+    conn.execute("INSERT INTO moods (at, mood) VALUES (?, 'feeding')", (start,))
+    if conn.execute("SELECT 1 FROM moods WHERE at = ?", (end,)).fetchone() is None:
+        conn.execute("INSERT INTO moods (at, mood) VALUES (?, ?)", (end, resume))
+
+
+def add_feed(
+    conn: sqlite3.Connection,
+    tz: ZoneInfo,
+    ml: int,
+    when: When,
+    minutes: int | None = None,
+) -> Feed:
     with tx(conn):
-        cur = conn.execute("INSERT INTO feeds (at, ml) VALUES (?, ?)", (_resolve(when, tz), ml))
+        at = _resolve(when, tz)
+        cur = conn.execute("INSERT INTO feeds (at, ml) VALUES (?, ?)", (at, ml))
+        if minutes is not None:
+            _add_feeding_mood(conn, at - minutes * 60, at)
         assert cur.lastrowid is not None
         return _feed(conn, cur.lastrowid)
 

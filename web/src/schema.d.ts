@@ -224,6 +224,8 @@ export interface components {
         NewFeed: {
             /** Date */
             date?: string | null;
+            /** Minutes */
+            minutes?: number | null;
             /** Ml */
             ml: number;
             /** Time */

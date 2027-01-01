@@ -30,7 +30,8 @@ export const exportUrl = (first: string, last: string) => `/api/export.csv?first
 
 export const api = {
   day: (date?: string) => call<Day>("GET", date ? `/api/day?date=${date}` : "/api/day"),
-  addFeed: (ml: number, when: When) => call<Feed>("POST", "/api/feeds", { ml, ...when }),
+  addFeed: (ml: number, when: When, minutes?: number) =>
+    call<Feed>("POST", "/api/feeds", { ml, ...when, ...(minutes ? { minutes } : {}) }),
   editFeed: (id: number, patch: { ml?: number } & When) => call<Feed>("PATCH", `/api/feeds/${id}`, patch),
   deleteFeed: (id: number) => call<void>("DELETE", `/api/feeds/${id}`),
   addMood: (mood: Mood, when: When) => call<S["MoodAdded"]>("POST", "/api/moods", { mood, ...when }),
