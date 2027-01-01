@@ -167,6 +167,16 @@ def test_editing_ml_keeps_a_mood_logged_inside_the_feed_window(client: TestClien
     ]
 
 
+def test_cannot_replace_a_feed_owned_mood(client: TestClient) -> None:
+    client.post("/api/feeds", json={"ml": 60, "minutes": 20})
+    assert client.post("/api/moods", json={"mood": "crying", "time": "14:00"}).status_code == 409
+    assert client.post("/api/moods", json={"mood": "crying", "time": "14:20"}).status_code == 409
+    day = client.get("/api/day").json()
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("feeding", epoch("2027-01-01 14:00"), epoch("2027-01-01 14:20")),
+    ]
+
+
 def test_overlapping_feeds_keep_each_feeding_span(client: TestClient) -> None:
     client.post("/api/moods", json={"mood": "happy", "time": "09:00"})
     client.post("/api/feeds", json={"ml": 60, "minutes": 20, "time": "14:20"})

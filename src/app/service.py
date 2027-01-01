@@ -194,7 +194,9 @@ def add_mood(conn: sqlite3.Connection, tz: ZoneInfo, mood: Mood, when: When) -> 
     """A second tap within the same minute corrects the first one."""
     with tx(conn):
         at = _resolve(when, tz)
-        row = conn.execute("SELECT id, at, mood FROM moods WHERE at = ?", (at,)).fetchone()
+        row = conn.execute("SELECT id, at, mood, feed_id FROM moods WHERE at = ?", (at,)).fetchone()
+        if row is not None and row["feed_id"] is not None:
+            raise Conflict("That minute belongs to a feed. Edit or delete the feed instead.")
         replaced = MoodEntry(**dict(row)) if row else None
         conn.execute("DELETE FROM moods WHERE at = ?", (at,))
         cur = conn.execute("INSERT INTO moods (at, mood) VALUES (?, ?)", (at, mood))
