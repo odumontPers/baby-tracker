@@ -70,7 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/feeds", status_code=201)
     def add_feed(body: NewFeed, conn: sqlite3.Connection = Depends(get_conn)) -> Feed:
-        return service.add_feed(conn, tz, body.ml, body)
+        return service.add_feed(conn, tz, body.ml, body, body.minutes)
 
     @app.patch("/api/feeds/{feed_id}")
     def edit_feed(

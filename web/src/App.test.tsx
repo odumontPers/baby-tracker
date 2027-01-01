@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Day } from "./api";
 import { App } from "./App";
@@ -11,7 +11,7 @@ const day: Day = {
   now: 1798809600,
   start: 1798758000,
   end: 1798844400,
-  feeds: [{ id: 1, at: 1798790000, ml: 110 }],
+  feeds: [{ id: 1, at: 1798790000, ml: 110, minutes: null }],
   moods: [{ id: 2, at: 1798795000, mood: "happy", until: null }],
   current: { id: 2, at: 1798795000, mood: "happy" },
   last_ml: 110,
@@ -33,12 +33,23 @@ function server() {
 
 afterEach(() => vi.unstubAllGlobals());
 
-test("adds the last amount by default", async () => {
+test("adds the last amount by default after asking the feed duration", async () => {
   const posts = server();
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Add 110 ml" }));
+  const dialog = await screen.findByRole("dialog", { name: "How long did the feed take?" });
+  fireEvent.change(within(dialog).getByLabelText("Minutes"), { target: { value: "20" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add feed" }));
   await screen.findByText(/Added 110 ml/);
-  expect(posts()).toEqual([["/api/feeds", { ml: 110 }]]);
+  expect(posts()).toEqual([["/api/feeds", { ml: 110, minutes: 20 }]]);
+});
+
+test("skipping the duration adds only the feed", async () => {
+  const posts = server();
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add 110 ml" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
+  await waitFor(() => expect(posts()).toEqual([["/api/feeds", { ml: 110 }]]));
 });
 
 test("tapping the running mood stops it", async () => {

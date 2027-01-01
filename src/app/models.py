@@ -14,6 +14,7 @@ class Feed(BaseModel):
     id: int
     at: int
     ml: int
+    minutes: int | None
 
 
 class MoodEntry(BaseModel):
@@ -48,6 +49,7 @@ class When(BaseModel):
 
 class NewFeed(When):
     ml: int = Field(ge=1, le=999)
+    minutes: int | None = Field(default=None, ge=1, le=180)
 
 
 class FeedPatch(When):

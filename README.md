@@ -2,7 +2,7 @@
 
 A phone web app for two people to log one baby's feeds (ml) and mood.
 
-- **Enter:** add millilitres, or tap a mood. Tapping the running mood stops it.
+- **Enter:** add millilitres (and how many minutes the feed took, to add it to the mood timeline), or tap a mood. Tapping the running mood stops it.
 - **Food:** the total since 00:00, each feed editable.
 - **Moods:** a timeline since 00:00, editable, with CSV export for a date range.
 
@@ -53,7 +53,7 @@ docker compose cp app:/data/backup.db ./baby-backup.db
 - Times are stored in UTC and shown in `TZ`; a day runs from local 00:00.
 - Only mood start times are stored: a mood lasts until the next one, across midnight too.
 - A second mood tap within the same minute replaces the first.
-- Feeding (the mood) and millilitres are logged separately.
+- Feeding (the mood) and millilitres are logged separately, but a feed can add a feeding mood for its duration.
 - A time without a date means its latest past occurrence. Future times are refused.
 - Phones refresh every 5 seconds. Nothing is queued offline: an unsaved entry says so.
 

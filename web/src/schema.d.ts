@@ -163,6 +163,8 @@ export interface components {
             at: number;
             /** Id */
             id: number;
+            /** Minutes */
+            minutes: number | null;
             /** Ml */
             ml: number;
         };
@@ -224,6 +226,8 @@ export interface components {
         NewFeed: {
             /** Date */
             date?: string | null;
+            /** Minutes */
+            minutes?: number | null;
             /** Ml */
             ml: number;
             /** Time */
