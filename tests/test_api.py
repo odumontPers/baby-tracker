@@ -68,6 +68,14 @@ def test_edit_and_delete_feed(client: TestClient) -> None:
     assert client.delete(f"/api/feeds/{feed['id']}").status_code == 404
 
 
+def test_patch_keeps_what_it_does_not_send(client: TestClient) -> None:
+    feed = client.post("/api/feeds", json={"ml": 100, "time": "09:00"}).json()
+    url = f"/api/feeds/{feed['id']}"
+    assert client.patch(url, json={"ml": 130}).json() == {**feed, "ml": 130}
+    moved = client.patch(url, json={"time": "08:00"}).json()
+    assert (moved["ml"], moved["at"]) == (130, epoch("2027-01-01 08:00"))
+
+
 def test_mood_runs_until_the_next_one_and_across_midnight(client: TestClient) -> None:
     client.post("/api/moods", json={"mood": "sleeping", "date": "2026-12-31", "time": "22:40"})
     client.post("/api/moods", json={"mood": "happy", "time": "06:00"})
