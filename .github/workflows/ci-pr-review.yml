@@ -1,0 +1,141 @@
+name: "CI · AI PR review"
+
+# Advisory review: data integrity first, then domain correctness, exposure and
+# engineering hygiene — never style. Deliberately NOT a required
+# check: ci.yml is the gate, this is a second pair of eyes. What it looks for
+# lives in .github/pr-review-rubric.md — edit that, not this file.
+#
+# Runs OpenCode, an open-source coding agent not tied to one model vendor, on a
+# non-Anthropic model through OpenRouter. It works on a checkout with read, grep
+# and a short list of git/gh commands, so it can open whole files and follow a
+# guard across the codebase, not just read the diff.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/**"
+      - "web/**"
+      - "deploy/**"
+      - "tests/**"
+      # A rule change is a docs change, and reviewing that is the point.
+      - "docs/**"
+      # So is a change to the reviewer's own rules or setup.
+      - ".github/pr-review-rubric.md"
+      - ".github/workflows/ci-pr-review.yml"
+
+# A new push supersedes the review in flight; no point paying for the old one.
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Fork PRs get no secrets, so the review could not run anyway. The key
+    # check keeps a repo without LLM_API_KEY from showing a red X on
+    # every PR: the review is advisory, so an unconfigured reviewer skips
+    # rather than fails. Add the secret to enable it.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      # Read-only on code: if the agent ever wrote a file, OpenCode would commit
+      # and push it to the PR branch, and this makes that push fail.
+      contents: read
+      pull-requests: write
+      issues: write
+
+    steps:
+      - name: Check for the OpenRouter key
+        id: key
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          if [ -n "${OPENROUTER_API_KEY:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::LLM_API_KEY is not set - skipping the advisory AI review"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          fetch-depth: 0
+
+      # Pinned version: this step receives the OpenRouter key and a token that can
+      # write to PRs, and a new major release has already dropped `github run`.
+      - name: Install OpenCode
+        if: steps.key.outputs.present == 'true'
+        run: npm install -g opencode-ai@1.19.6
+
+      - name: Review
+        if: steps.key.outputs.present == 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.LLM_API_KEY }}
+          # The workflow's own token, not an OpenCode GitHub App: no token
+          # exchange through api.opencode.ai, and only the permissions above.
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          # Inline, not an opencode.json in the repo: a project file would also
+          # lock down anyone running OpenCode locally, and this overrides project
+          # config. Everything not allowed is denied — never "ask", which has
+          # nobody to ask in CI.
+          OPENCODE_CONFIG_CONTENT: |
+            {
+              "$schema": "https://opencode.ai/config.json",
+              "provider": { "openrouter": { "options": { "apiKey": "{env:OPENROUTER_API_KEY}" } } },
+              "permission": {
+                "edit": "deny",
+                "webfetch": "deny",
+                "websearch": "deny",
+                "external_directory": "deny",
+                "bash": {
+                  "*": "deny",
+                  "git diff *": "allow",
+                  "git log *": "allow",
+                  "git show *": "allow",
+                  "gh pr view *": "allow",
+                  "gh pr diff *": "allow",
+                  "gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments*": "allow"
+                }
+              }
+            }
+          # Defaults to GLM 5.3 Flash. Override without a PR via the repo variable
+          # PR_REVIEW_MODEL (Settings → Secrets and variables → Actions → Variables),
+          # format openrouter/<model slug>.
+          MODEL: ${{ vars.PR_REVIEW_MODEL || 'openrouter/z-ai/glm-5.3-flash' }}
+          USE_GITHUB_TOKEN: "true"
+          SHARE: "false"
+          PROMPT: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+            BASE: ${{ github.event.pull_request.base.ref }}
+            HEAD SHA: ${{ github.event.pull_request.head.sha }}
+
+            Review this pull request against .github/pr-review-rubric.md. Read
+            that file first and follow it exactly, including what NOT to report.
+
+            The rubric says how to check; README.md holds the rules of the app.
+            Read it before judging anything.
+
+            The PR branch is checked out. Get the diff with
+            `gh pr diff ${{ github.event.pull_request.number }}`.
+
+            Do not judge the diff in isolation. A missing guard reads as innocent
+            code, so for each route the diff touches, open the whole file and grep
+            the codebase for the guard the rubric requires. Verify every finding
+            against the code before reporting it; drop anything you cannot show.
+
+            You may not edit files. Your final message IS the review: it is
+            posted as the PR comment as written, so make it the review in the
+            rubric's output format and nothing else.
+
+            For a finding anchored to a line this PR changed, also post an
+            inline comment:
+              gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments -f commit_id=${{ github.event.pull_request.head.sha }} -f path=<file> -F line=<line> -f side=RIGHT -f body=<text>
+            First list the existing ones with
+              gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments --paginate
+            and do not repeat a comment already made on the same line.
+        run: opencode github run

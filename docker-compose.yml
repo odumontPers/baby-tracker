@@ -1,0 +1,13 @@
+services:
+  app:
+    image: ghcr.io/odumontpers/baby-tracker:latest
+    build: .
+    restart: unless-stopped
+    # No login: publish only on a network you trust. Never forward this port from your router.
+    ports: ["${BABY_PORT:-8080}:8080"]
+    volumes:
+      - baby-data:/data
+    environment:
+      TZ: ${TZ:-Europe/Brussels}
+volumes:
+  baby-data:
