@@ -3,7 +3,7 @@
 
 [project]
 name = "baby-tracker"
-version = "0.1.0"
+version = "0.1.1"
 description = "Shared feed and mood log for one baby, self-hosted."
 requires-python = ">=3.12"
 dependencies = [
