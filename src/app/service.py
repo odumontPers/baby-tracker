@@ -122,22 +122,26 @@ def _add_feeding_mood(
         )
 
 
-def _ensure_feed_ends(conn: sqlite3.Connection) -> None:
-    """Restore the resume mood at the end of a feed whose row was superseded by another feed."""
+def _ensure_feed_moods(conn: sqlite3.Connection) -> None:
+    """Restore any feed mood row another feed's edit or delete may have removed."""
     feeds = conn.execute(
-        "SELECT id, at, minutes FROM feeds WHERE minutes IS NOT NULL ORDER BY at"
+        "SELECT id, at, minutes FROM feeds WHERE minutes IS NOT NULL ORDER BY at, id"
     ).fetchall()
     for feed in feeds:
         end = feed["at"]
         start = end - feed["minutes"] * 60
-        if conn.execute("SELECT 1 FROM moods WHERE at = ?", (end,)).fetchone():
-            continue
-        if _feed_covers(conn, end, feed["id"]):
-            continue
-        conn.execute(
-            "INSERT INTO moods (at, mood, feed_id) VALUES (?, ?, ?)",
-            (end, _resume_mood(conn, start), feed["id"]),
-        )
+        if conn.execute("SELECT 1 FROM moods WHERE at = ?", (start,)).fetchone() is None:
+            conn.execute(
+                "INSERT INTO moods (at, mood, feed_id) VALUES (?, 'feeding', ?)",
+                (start, feed["id"]),
+            )
+        if conn.execute("SELECT 1 FROM moods WHERE at = ?", (end,)).fetchone() is None and not (
+            _feed_covers(conn, end, feed["id"])
+        ):
+            conn.execute(
+                "INSERT INTO moods (at, mood, feed_id) VALUES (?, ?, ?)",
+                (end, _resume_mood(conn, start), feed["id"]),
+            )
 
 
 def add_feed(
@@ -178,7 +182,7 @@ def edit_feed(
                 at,
                 (old_start, old.at),
             )
-            _ensure_feed_ends(conn)
+            _ensure_feed_moods(conn)
         return _feed(conn, feed_id)
 
 
@@ -187,7 +191,7 @@ def delete_feed(conn: sqlite3.Connection, feed_id: int) -> None:
         feed = _feed(conn, feed_id)
         conn.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
         if feed.minutes is not None:
-            _ensure_feed_ends(conn)
+            _ensure_feed_moods(conn)
 
 
 def add_mood(conn: sqlite3.Connection, tz: ZoneInfo, mood: Mood, when: When) -> MoodAdded:
@@ -204,11 +208,20 @@ def add_mood(conn: sqlite3.Connection, tz: ZoneInfo, mood: Mood, when: When) -> 
         return MoodAdded(entry=_mood(conn, cur.lastrowid), replaced=replaced)
 
 
+def _reject_feed_mood(conn: sqlite3.Connection, mood_id: int) -> None:
+    row = conn.execute("SELECT feed_id FROM moods WHERE id = ?", (mood_id,)).fetchone()
+    if row is None:
+        raise NotFound("No such mood. It may have been deleted on the other phone.")
+    if row["feed_id"] is not None:
+        raise Conflict("This mood belongs to a feed. Edit or delete the feed instead.")
+
+
 def edit_mood(
     conn: sqlite3.Connection, tz: ZoneInfo, mood_id: int, mood: Mood | None, when: When
 ) -> MoodEntry:
     with tx(conn):
         old = _mood(conn, mood_id)
+        _reject_feed_mood(conn, mood_id)
         at = _resolve(when, tz, old.at)
         if conn.execute("SELECT 1 FROM moods WHERE at = ? AND id != ?", (at, mood_id)).fetchone():
             raise Conflict("Another mood already starts at that minute")
@@ -221,6 +234,7 @@ def edit_mood(
 def delete_mood(conn: sqlite3.Connection, mood_id: int) -> None:
     with tx(conn):
         _mood(conn, mood_id)
+        _reject_feed_mood(conn, mood_id)
         conn.execute("DELETE FROM moods WHERE id = ?", (mood_id,))
 
 

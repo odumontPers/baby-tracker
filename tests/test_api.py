@@ -177,6 +177,29 @@ def test_cannot_replace_a_feed_owned_mood(client: TestClient) -> None:
     ]
 
 
+def test_cannot_edit_or_delete_feed_owned_moods(client: TestClient) -> None:
+    client.post("/api/feeds", json={"ml": 60, "minutes": 20})
+    feeding = client.get("/api/day").json()["moods"][0]
+    url = f"/api/moods/{feeding['id']}"
+    assert client.patch(url, json={"mood": "crying"}).status_code == 409
+    assert client.delete(url).status_code == 409
+    assert client.get("/api/day").json()["moods"][0]["mood"] == "feeding"
+
+
+def test_deleting_feed_sharing_start_restores_the_other_feed_span(client: TestClient) -> None:
+    client.post("/api/moods", json={"mood": "happy", "time": "09:00"})
+    first = client.post("/api/feeds", json={"ml": 60, "minutes": 20}).json()
+    client.post("/api/feeds", json={"ml": 30, "minutes": 20})
+    assert client.delete(f"/api/feeds/{first['id']}").status_code == 204
+    day = client.get("/api/day").json()
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("happy", epoch("2027-01-01 09:00"), epoch("2027-01-01 14:00")),
+        ("feeding", epoch("2027-01-01 14:00"), epoch("2027-01-01 14:20")),
+        ("happy", epoch("2027-01-01 14:20"), None),
+    ]
+    assert day["current"]["mood"] == "happy"
+
+
 def test_overlapping_feeds_keep_each_feeding_span(client: TestClient) -> None:
     client.post("/api/moods", json={"mood": "happy", "time": "09:00"})
     client.post("/api/feeds", json={"ml": 60, "minutes": 20, "time": "14:20"})
