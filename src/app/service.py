@@ -1,0 +1,190 @@
+"""All reads and writes of feeds and moods."""
+
+from __future__ import annotations
+
+import csv
+import io
+import sqlite3
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from app import clock
+from app.db import tx
+from app.models import Day, Feed, Mood, MoodAdded, MoodEntry, MoodSpan, When
+
+LABELS: dict[str, str] = {
+    "sleeping": "sleeping",
+    "happy": "awake happy",
+    "restless": "awake restless",
+    "crying": "awake crying",
+    "inconsolable": "inconsolable",
+    "feeding": "feeding",
+}
+
+
+class NotFound(Exception):
+    pass
+
+
+class Conflict(Exception):
+    pass
+
+
+class Invalid(Exception):
+    pass
+
+
+def _resolve(when: When, tz: ZoneInfo, current: int | None = None) -> int:
+    """Turn wall-clock input into an instant. `current` is the instant being edited."""
+    now = clock.now_minute()
+    if when.date is None and when.time is None:
+        return now if current is None else current
+    base = now if current is None else current
+    local = datetime.fromtimestamp(base, tz)
+    day = when.date or local.date()
+    time = when.time or local.time()
+    at = clock.to_epoch(day, time, tz)
+    if current is None and when.date is None and at > now:
+        at = clock.to_epoch(day - timedelta(days=1), time, tz)
+    if at > now:
+        raise Invalid("That time is in the future")
+    return at
+
+
+def _feed(conn: sqlite3.Connection, feed_id: int) -> Feed:
+    row = conn.execute("SELECT id, at, ml FROM feeds WHERE id = ?", (feed_id,)).fetchone()
+    if row is None:
+        raise NotFound("No such feed. It may have been deleted on the other phone.")
+    return Feed(**dict(row))
+
+
+def _mood(conn: sqlite3.Connection, mood_id: int) -> MoodEntry:
+    row = conn.execute("SELECT id, at, mood FROM moods WHERE id = ?", (mood_id,)).fetchone()
+    if row is None:
+        raise NotFound("No such mood. It may have been deleted on the other phone.")
+    return MoodEntry(**dict(row))
+
+
+def add_feed(conn: sqlite3.Connection, tz: ZoneInfo, ml: int, when: When) -> Feed:
+    with tx(conn):
+        cur = conn.execute("INSERT INTO feeds (at, ml) VALUES (?, ?)", (_resolve(when, tz), ml))
+        assert cur.lastrowid is not None
+        return _feed(conn, cur.lastrowid)
+
+
+def edit_feed(
+    conn: sqlite3.Connection, tz: ZoneInfo, feed_id: int, ml: int | None, when: When
+) -> Feed:
+    with tx(conn):
+        old = _feed(conn, feed_id)
+        conn.execute(
+            "UPDATE feeds SET at = ?, ml = ? WHERE id = ?",
+            (_resolve(when, tz, old.at), old.ml if ml is None else ml, feed_id),
+        )
+        return _feed(conn, feed_id)
+
+
+def delete_feed(conn: sqlite3.Connection, feed_id: int) -> None:
+    with tx(conn):
+        _feed(conn, feed_id)
+        conn.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
+
+
+def add_mood(conn: sqlite3.Connection, tz: ZoneInfo, mood: Mood, when: When) -> MoodAdded:
+    """A second tap within the same minute corrects the first one."""
+    with tx(conn):
+        at = _resolve(when, tz)
+        row = conn.execute("SELECT id, at, mood FROM moods WHERE at = ?", (at,)).fetchone()
+        replaced = MoodEntry(**dict(row)) if row else None
+        conn.execute("DELETE FROM moods WHERE at = ?", (at,))
+        cur = conn.execute("INSERT INTO moods (at, mood) VALUES (?, ?)", (at, mood))
+        assert cur.lastrowid is not None
+        return MoodAdded(entry=_mood(conn, cur.lastrowid), replaced=replaced)
+
+
+def edit_mood(
+    conn: sqlite3.Connection, tz: ZoneInfo, mood_id: int, mood: Mood | None, when: When
+) -> MoodEntry:
+    with tx(conn):
+        old = _mood(conn, mood_id)
+        at = _resolve(when, tz, old.at)
+        if conn.execute("SELECT 1 FROM moods WHERE at = ? AND id != ?", (at, mood_id)).fetchone():
+            raise Conflict("Another mood already starts at that minute")
+        conn.execute(
+            "UPDATE moods SET at = ?, mood = ? WHERE id = ?", (at, mood or old.mood, mood_id)
+        )
+        return _mood(conn, mood_id)
+
+
+def delete_mood(conn: sqlite3.Connection, mood_id: int) -> None:
+    with tx(conn):
+        _mood(conn, mood_id)
+        conn.execute("DELETE FROM moods WHERE id = ?", (mood_id,))
+
+
+def _spans(conn: sqlite3.Connection, start: int, end: int) -> list[MoodSpan]:
+    """Moods overlapping [start, end), including the one already running at `start`."""
+    rows = conn.execute(
+        "SELECT id, at, mood, until FROM ("
+        "  SELECT id, at, mood, LEAD(at) OVER (ORDER BY at) AS until FROM moods"
+        ") WHERE mood != 'none' AND at < ? AND (until IS NULL OR until > ?) ORDER BY at",
+        (end, start),
+    )
+    return [MoodSpan(**dict(r)) for r in rows]
+
+
+def read_day(conn: sqlite3.Connection, tz: ZoneInfo, day: date | None) -> Day:
+    now = clock.now_minute()
+    today = clock.local_date(now, tz)
+    day = min(day or today, today)
+    start, end = clock.day_bounds(day, tz)
+    conn.execute("BEGIN")  # one consistent snapshot
+    try:
+        feeds = [
+            Feed(**dict(r))
+            for r in conn.execute(
+                "SELECT id, at, ml FROM feeds WHERE at >= ? AND at < ? ORDER BY at, id",
+                (start, end),
+            )
+        ]
+        latest = conn.execute("SELECT id, at, mood FROM moods ORDER BY at DESC LIMIT 1").fetchone()
+        last = conn.execute("SELECT ml FROM feeds ORDER BY at DESC, id DESC LIMIT 1").fetchone()
+        moods = _spans(conn, start, end)
+    finally:
+        conn.execute("COMMIT")
+    return Day(
+        date=day,
+        today=today,
+        tz=str(tz),
+        now=now,
+        start=start,
+        end=end,
+        feeds=feeds,
+        moods=moods,
+        current=MoodEntry(**dict(latest)) if latest and latest["mood"] != "none" else None,
+        last_ml=last["ml"] if last else None,
+    )
+
+
+def export_csv(conn: sqlite3.Connection, tz: ZoneInfo, first: date, last: date) -> str:
+    """Both dates included. Times are local, with offset so they stay unambiguous."""
+    if last < first:
+        raise Invalid("'To' is before 'From'")
+    start, end = clock.day_bounds(first, tz)[0], clock.day_bounds(last, tz)[1]
+
+    def stamp(at: int) -> str:
+        return datetime.fromtimestamp(at, tz).isoformat(sep=" ", timespec="minutes")
+
+    rows: list[tuple[int, list[str]]] = [
+        (r["at"], ["food", stamp(r["at"]), "", str(r["ml"]), ""])
+        for r in conn.execute("SELECT at, ml FROM feeds WHERE at >= ? AND at < ?", (start, end))
+    ]
+    rows += [
+        (s.at, ["mood", stamp(s.at), stamp(s.until) if s.until else "", "", LABELS[s.mood]])
+        for s in _spans(conn, start, end)
+    ]
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(["type", "start", "end", "ml", "mood"])
+    writer.writerows(row for _, row in sorted(rows, key=lambda r: r[0]))
+    return out.getvalue()

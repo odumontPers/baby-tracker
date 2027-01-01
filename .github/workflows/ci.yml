@@ -1,0 +1,187 @@
+name: "CI · Tests (backend + UI)"
+
+# The gate. Python lint/types/tests, the SPA build, and a container smoke test.
+# The AI review (ci-pr-review.yml) is advisory and deliberately not required.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Ruff (lint)
+        run: uv run ruff check src tests
+
+      - name: Ruff (format)
+        run: uv run ruff format --check src tests
+
+      - name: Mypy
+        run: uv run mypy src
+
+      - name: Run pytest
+        run: uv run pytest --cov=app --cov-report=xml
+
+      # The OpenAPI document is committed and generated from the app; drift is
+      # a failing check, not a review note.
+      - name: OpenAPI drift
+        env:
+          PYTHONPATH: src   # the app runs from src/ (see pyproject), as in the Dockerfile
+        run: |
+          set -euo pipefail
+          if [ -f docs/openapi.json ]; then
+            uv run python -m app.export_openapi
+            git diff --exit-code docs/openapi.json
+          else
+            echo "::notice::docs/openapi.json not present yet - skipping drift check"
+          fi
+
+      - name: Coverage summary
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            if (!fs.existsSync('coverage.xml')) return;
+            const xml = fs.readFileSync('coverage.xml', 'utf8');
+            const covered = xml.match(/lines-covered="(\d+)"/);
+            const total = xml.match(/lines-valid="(\d+)"/);
+            if (covered && total) {
+              const pct = Math.round((parseInt(covered[1]) / parseInt(total[1])) * 100);
+              console.log(`Coverage: ${pct}% (${covered[1]}/${total[1]} lines)`);
+            }
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: ignore
+
+      - name: Add coverage comment to PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            if (!fs.existsSync('coverage.xml')) return;
+            const xml = fs.readFileSync('coverage.xml', 'utf8');
+            const covered = xml.match(/lines-covered="(\d+)"/);
+            const total = xml.match(/lines-valid="(\d+)"/);
+            const pct = covered && total
+              ? Math.round((parseInt(covered[1]) / parseInt(total[1])) * 100)
+              : '?';
+            const marker = '<!-- baby-coverage -->';
+            const body = `${marker}\n## Coverage\n\n**${pct}%** (${covered?.[1] ?? '?'}/${total?.[1] ?? '?'} lines)`;
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+            }
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      # The generated API types must match the committed OpenAPI document.
+      - run: npm run gen:api && git diff --exit-code src/schema.d.ts
+      - run: npm run typecheck
+      - run: npm run test
+      # A broken bundle fails the PR, not the release.
+      - run: npm run build
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: baby:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test the container
+        run: |
+          set -euo pipefail
+          wait_healthy() {
+            for _ in $(seq 1 30); do
+              curl -fsS http://localhost:8080/healthz > /dev/null 2>&1 && return 0
+              sleep 2
+            done
+            echo "::error::service did not become healthy"
+            docker logs baby-smoke
+            return 1
+          }
+          docker run -d --name baby-smoke -p 8080:8080 -v baby-smoke:/data baby:ci
+          wait_healthy
+
+          curl -fsS http://localhost:8080/ | grep -qi "<title>"
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"ml":120}' http://localhost:8080/api/feeds
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"mood":"sleeping"}' http://localhost:8080/api/moods
+
+          echo "--- data survives replacing the container ---"
+          docker rm -f baby-smoke
+          docker run -d --name baby-smoke -p 8080:8080 -v baby-smoke:/data baby:ci
+          wait_healthy
+          curl -fsS http://localhost:8080/api/day | grep -q '"ml":120'
+          today=$(TZ=Europe/Brussels date +%F)
+          curl -fsS "http://localhost:8080/api/export.csv?first=$today&last=$today" | grep -q sleeping
+
+      - name: Container logs
+        if: always()
+        run: docker logs baby-smoke || true
+
+  # The one check to require in branch protection.
+  ci-complete:
+    if: always()
+    needs: [lint-and-test, frontend, docker-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every needed job succeeded
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
