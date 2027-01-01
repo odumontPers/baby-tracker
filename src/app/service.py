@@ -74,24 +74,49 @@ def _resume_mood(conn: sqlite3.Connection, start: int) -> Mood:
     return row["mood"] if row else "none"
 
 
-def _add_feeding_mood(conn: sqlite3.Connection, feed_id: int, start: int, end: int) -> None:
+def _feed_covers(conn: sqlite3.Connection, at: int, feed_id: int) -> bool:
+    """Is `at` strictly inside another timed feed's window?"""
+    return (
+        conn.execute(
+            "SELECT 1 FROM feeds WHERE minutes IS NOT NULL AND id != ? "
+            "AND at - minutes * 60 < ? AND at > ? LIMIT 1",
+            (feed_id, at, at),
+        ).fetchone()
+        is not None
+    )
+
+
+def _add_feeding_mood(
+    conn: sqlite3.Connection,
+    feed_id: int,
+    start: int,
+    end: int,
+    old_window: tuple[int, int] | None = None,
+) -> None:
     """Log feeding from start to end, resuming the mood that was running before it."""
-    conflict = conn.execute(
-        "SELECT 1 FROM moods WHERE feed_id IS NULL AND at >= ? AND at < ? "
-        "AND mood != 'feeding' LIMIT 1",
-        (start, end),
-    ).fetchone()
+    query = "SELECT 1 FROM moods WHERE feed_id IS NULL AND at >= ? AND at < ? AND mood != 'feeding'"
+    params: list[int] = [start, end]
+    if old_window is not None:
+        query += " AND (at < ? OR at >= ?)"
+        params.extend(old_window)
+    conflict = conn.execute(query + " LIMIT 1", params).fetchone()
     if conflict:
         raise Conflict(
             "A mood was already logged during that feed. Adjust the feed time or remove it first."
         )
     resume = _resume_mood(conn, start)
-    conn.execute("DELETE FROM moods WHERE feed_id IS NOT NULL AND at >= ? AND at < ?", (start, end))
+    conn.execute(
+        "DELETE FROM moods WHERE feed_id IS NOT NULL AND at >= ? AND at < ? "
+        "AND (mood != 'feeding' OR feed_id = ?)",
+        (start, end, feed_id),
+    )
     if conn.execute("SELECT 1 FROM moods WHERE at = ?", (start,)).fetchone() is None:
         conn.execute(
             "INSERT INTO moods (at, mood, feed_id) VALUES (?, 'feeding', ?)", (start, feed_id)
         )
-    if conn.execute("SELECT 1 FROM moods WHERE at = ?", (end,)).fetchone() is None:
+    if conn.execute(
+        "SELECT 1 FROM moods WHERE at = ?", (end,)
+    ).fetchone() is None and not _feed_covers(conn, end, feed_id):
         conn.execute(
             "INSERT INTO moods (at, mood, feed_id) VALUES (?, ?, ?)", (end, resume, feed_id)
         )
@@ -107,12 +132,7 @@ def _ensure_feed_ends(conn: sqlite3.Connection) -> None:
         start = end - feed["minutes"] * 60
         if conn.execute("SELECT 1 FROM moods WHERE at = ?", (end,)).fetchone():
             continue
-        covered = conn.execute(
-            "SELECT 1 FROM feeds WHERE minutes IS NOT NULL AND id != ? "
-            "AND at > ? AND at - minutes * 60 < ?",
-            (feed["id"], end, end),
-        ).fetchone()
-        if covered:
+        if _feed_covers(conn, end, feed["id"]):
             continue
         conn.execute(
             "INSERT INTO moods (at, mood, feed_id) VALUES (?, ?, ?)",
@@ -148,9 +168,16 @@ def edit_feed(
             "UPDATE feeds SET at = ?, ml = ? WHERE id = ?",
             (at, old.ml if ml is None else ml, feed_id),
         )
-        if old.minutes is not None:
+        if old.minutes is not None and at != old.at:
+            old_start = old.at - old.minutes * 60
             conn.execute("DELETE FROM moods WHERE feed_id = ?", (feed_id,))
-            _add_feeding_mood(conn, feed_id, at - old.minutes * 60, at)
+            _add_feeding_mood(
+                conn,
+                feed_id,
+                at - old.minutes * 60,
+                at,
+                (old_start, old.at),
+            )
             _ensure_feed_ends(conn)
         return _feed(conn, feed_id)
 

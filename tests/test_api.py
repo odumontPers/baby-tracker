@@ -155,6 +155,38 @@ def test_editing_a_feed_moves_its_feeding_mood(client: TestClient) -> None:
     ]
 
 
+def test_editing_ml_keeps_a_mood_logged_inside_the_feed_window(client: TestClient) -> None:
+    feed = client.post("/api/feeds", json={"ml": 60, "minutes": 20}).json()
+    client.post("/api/moods", json={"mood": "crying", "time": "14:10"})
+    edited = client.patch(f"/api/feeds/{feed['id']}", json={"ml": 70}).json()
+    assert edited["ml"] == 70
+    day = client.get("/api/day").json()
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("feeding", epoch("2027-01-01 14:00"), epoch("2027-01-01 14:10")),
+        ("crying", epoch("2027-01-01 14:10"), epoch("2027-01-01 14:20")),
+    ]
+
+
+def test_overlapping_feeds_keep_each_feeding_span(client: TestClient) -> None:
+    client.post("/api/moods", json={"mood": "happy", "time": "09:00"})
+    client.post("/api/feeds", json={"ml": 60, "minutes": 20, "time": "14:20"})
+    earlier = client.post("/api/feeds", json={"ml": 30, "minutes": 10, "time": "14:05"}).json()
+    day = client.get("/api/day").json()
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("happy", epoch("2027-01-01 09:00"), epoch("2027-01-01 13:55")),
+        ("feeding", epoch("2027-01-01 13:55"), epoch("2027-01-01 14:00")),
+        ("feeding", epoch("2027-01-01 14:00"), epoch("2027-01-01 14:20")),
+        ("happy", epoch("2027-01-01 14:20"), None),
+    ]
+    assert client.delete(f"/api/feeds/{earlier['id']}").status_code == 204
+    day = client.get("/api/day").json()
+    assert [(m["mood"], m["at"], m["until"]) for m in day["moods"]] == [
+        ("happy", epoch("2027-01-01 09:00"), epoch("2027-01-01 14:00")),
+        ("feeding", epoch("2027-01-01 14:00"), epoch("2027-01-01 14:20")),
+        ("happy", epoch("2027-01-01 14:20"), None),
+    ]
+
+
 def test_feed_without_duration_does_not_add_a_mood(client: TestClient) -> None:
     client.post("/api/feeds", json={"ml": 60})
     assert client.get("/api/day").json()["moods"] == []
