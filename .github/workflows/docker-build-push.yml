@@ -15,6 +15,10 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+# Default for every job; build-and-push adds what it needs.
+permissions:
+  contents: read
+
 jobs:
   guard:
     runs-on: ubuntu-latest
